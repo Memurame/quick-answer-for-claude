@@ -22,7 +22,17 @@ Firefox-Erweiterung, die markierten Text oder einen Bildschirmausschnitt an Clau
   Dazu zeigt jede Antwort an, wie sicher sich Claude ist (sicher / eher sicher / unsicher), und gibt höchstens einen Satz Begründung.
 - **Einfügen per Tastenkürzel:** in normale Eingabefelder, Textfelder und Rich-Text-Editoren, auch in iframes und auf Seiten mit React oder Vue. Ist kein Feld fokussiert, wird die Antwort in die Zwischenablage kopiert.
 - **Verlauf in der Sidebar:** durchsuchen, kopieren, löschen, eigene Fragen eintippen, auch mit einem per Strg+V eingefügten Bild aus der Zwischenablage. Mit „Als aktuelle setzen“ wird eine frühere Antwort wieder zur Antwort für das Einfüge-Kürzel.
-- **Popup auf der Seite:** standardmässig kompakt, damit es nicht ablenkt: Textantworten zeigen nur „Antwort kopiert“, bei Single-/Multiple-Choice erscheinen nur die richtigen Optionen, bei Zuordnungen eine Zeile wie „1 ✓ 2 ✗ 3 ✓“ und bei Rechnungen nur das Ergebnis. Ein farbiger Punkt zeigt die Sicherheit. Fährt man mit der Maus darüber, klappt es zur ausführlichen Ansicht auf und bleibt stehen. In den Einstellungen lässt es sich auf „Ausführlich“ (immer alles) oder „Aus“ stellen; die vollständige Antwort steht immer in der Sidebar.
+- **Kompaktes Popup auf der Seite:** eine kleine Meldung unten rechts, die beim Arbeiten nicht ablenkt. Ein farbiger Punkt zeigt, wie sicher sich Claude ist (grün = sicher, gelb = eher sicher, rot = unsicher).
+
+  | Fragetyp | Kompakte Anzeige | sichtbar für |
+  |---|---|---|
+  | Offene Frage | „Antwort kopiert · Ctrl+Alt+V“ (die Antwort liegt in der Zwischenablage) | 3 s |
+  | Single-/Multiple-Choice | nur die richtige(n) Option(en) | 8 s |
+  | Zuordnung | eine Zeile wie „1 ✓ 2 ✗ 3 ✓“ | 8 s |
+  | Rechenaufgabe | nur das Ergebnis | 8 s |
+  | Microsoft Forms | z. B. „12/14 ausgefüllt · 2 unsicher“ | 8 s |
+
+  Fährt man mit der Maus darüber, klappt das Popup zur ausführlichen Ansicht mit allen Optionen und der Begründung auf und bleibt stehen. Fehler werden immer ausführlich angezeigt. In den Einstellungen lässt sich das Popup auf „Ausführlich“ (immer alles) oder „Aus“ stellen. Die vollständige Antwort steht immer in der Sidebar.
 - **Microsoft-Forms-Modus:** liest alle Fragen der aktuellen Formularseite aus (Single-/Multiple-Choice, Bewertung, Likert-Matrix, Dropdown, Text, Zahl, Datum, inkl. Bilder), lässt sie in einem Durchgang von Claude beantworten und füllt die Antworten direkt ein. Unsichere Antworten werden auf der Seite gestrichelt markiert (gelb = eher sicher, rot = unsicher). Bereits ausgefüllte Felder werden nie überschrieben: Weicht deine Antwort von der von Claude ab, wird die Frage rot umrandet, deine Auswahl rot und die korrekte Antwort grün hinterlegt (bei Text und Dropdown als grüner Hinweis unter der Frage). Auf „Weiter“ bzw. „Absenden“ klickst du selbst; danach auf der nächsten Seite einfach wieder das Kürzel drücken. Jede Seite landet als kompakte Liste (Frage → Antwort) im Verlauf. Über „Herunterladen“ (im Popup oder beim Eintrag in der Sidebar) lassen sich alle Fragen mit sämtlichen Antwortmöglichkeiten und der korrekten Lösung als Markdown-Datei speichern. Rangfolge- und Datei-Upload-Fragen werden übersprungen.
 - **Eigene Tastenkürzel:** direkt in den Einstellungen festlegen.
 
@@ -91,7 +101,7 @@ Alle Aktionen gibt es auch im Rechtsklick-Menü.
 ## Datenschutz
 
 - API-Key, Einstellungen und Verlauf liegen nur lokal im Firefox-Profil (`browser.storage.local`) und werden nicht synchronisiert.
-- Gesendet wird nur, was du aktiv auslöst: der markierte Text oder der gewählte Ausschnitt. Ziel ist ausschliesslich `api.anthropic.com`.
+- Gesendet wird nur, was du aktiv auslöst: der markierte Text, der gewählte Ausschnitt oder im Forms-Modus die Fragen und Antwortmöglichkeiten der aktuellen Formularseite (inkl. Bilder darin). Ziel ist ausschliesslich `api.anthropic.com`.
 - Im Verlauf werden Screenshots nur als kleine Vorschaubilder gespeichert.
 
 ## Projektstruktur
@@ -99,8 +109,9 @@ Alle Aktionen gibt es auch im Rechtsklick-Menü.
 ```
 manifest.json        Manifest (MV2): Berechtigungen, Kürzel, Sidebar, Einstellungsseite
 background.js        API-Aufrufe, Screenshots zuschneiden, Verlauf, Kürzel und Rechtsklick-Menü
-content.js           Bereichsauswahl, Einfügen in Formularfelder, Popup auf der Seite
-render.js            Gemeinsame Darstellung der Antworten (Popup und Sidebar)
+content.js           Bereichsauswahl, Einfügen in Formularfelder, Popup auf der Seite (kompakt/ausführlich)
+forms.js             Microsoft-Forms-Modus: Fragen auslesen, ausfüllen, bestehende Antworten prüfen
+render.js            Gemeinsame Darstellung der Antworten (Popup kompakt/ausführlich und Sidebar)
 sidebar/             Verlauf-Sidebar
 options/             Einstellungsseite inkl. Kürzel-Editor
 icons/               Symbole (icon.svg = Vorlage, PNGs in 16–128 px)
