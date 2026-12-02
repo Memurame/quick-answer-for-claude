@@ -37,18 +37,6 @@ header {
   gap: 8px;
   z-index: 1;
 }
-.label { font-size: 11px; color: var(--muted); margin-bottom: 4px; display: flex; justify-content: space-between; }
-.kbd { font-family: ui-monospace, monospace; }
-.active-text {
-  background: var(--accent-soft);
-  border-left: 3px solid var(--accent);
-  padding: 6px 8px;
-  border-radius: 4px;
-  white-space: pre-wrap;
-  word-break: break-word;
-  max-height: 120px;
-  overflow: auto;
-}
 .muted { color: var(--muted); }
 form { display: flex; gap: 6px; }
 textarea, input[type=search] {

@@ -1,6 +1,6 @@
 "use strict";
 
-const FIELDS = ["apiKey", "model", "effort", "systemPrompt", "maxHistory", "showToast"];
+const FIELDS = ["apiKey", "model", "effort", "systemPrompt", "maxHistory", "toastStyle"];
 const $ = (id) => document.getElementById(id);
 const statusEl = $("status");
 let DEFAULTS = {};
@@ -17,7 +17,7 @@ function readForm() {
     effort: $("effort").value,
     systemPrompt: $("systemPrompt").value.trim() || DEFAULTS.systemPrompt,
     maxHistory: Math.max(10, parseInt($("maxHistory").value, 10) || DEFAULTS.maxHistory),
-    showToast: $("showToast").checked,
+    toastStyle: $("toastStyle").value,
   };
 }
 
@@ -29,7 +29,7 @@ async function load() {
   $("effort").value = s.effort;
   $("systemPrompt").value = s.systemPrompt;
   $("maxHistory").value = s.maxHistory;
-  $("showToast").checked = s.showToast;
+  $("toastStyle").value = s.toastStyle;
 }
 
 $("save").addEventListener("click", async () => {

@@ -57,7 +57,13 @@
     <input id="maxHistory" type="number" min="10" max="2000" step="10">
   </label>
 
-  <label class="check"><input id="showToast" type="checkbox"> Antwort-Popup unten rechts auf der Seite anzeigen</label>
+  <label>Popup auf der Seite
+    <select id="toastStyle">
+      <option value="compact">Kompakt – kleine Meldung unten rechts, Details bei Mauszeiger darüber</option>
+      <option value="full">Ausführlich – komplette Antwort mit allen Optionen</option>
+      <option value="off">Aus – nur Verlauf in der Sidebar (Fehler werden trotzdem angezeigt)</option>
+    </select>
+  </label>
 
   <div class="row">
     <button id="save">Speichern</button>

@@ -7,10 +7,6 @@
 </head>
 <body>
   <header>
-    <section class="active">
-      <div class="label">Aktuelle Antwort <span class="kbd" id="insert-kbd"></span></div>
-      <div id="active-text" class="active-text muted">–</div>
-    </section>
     <form id="ask-form">
       <textarea id="ask-input" rows="2" placeholder="Eigene Frage stellen … (Strg+Enter, Bild mit Strg+V einfügen)"></textarea>
       <button type="submit">Fragen</button>
@@ -35,6 +31,7 @@
       <div class="actions">
         <button data-act="use">Als aktuelle setzen</button>
         <button data-act="copy">Kopieren</button>
+        <button data-act="download" title="Fragen, alle Antworten und die korrekte Lösung als Datei speichern">Herunterladen</button>
         <button data-act="retry">Erneut</button>
         <button data-act="delete" class="ghost">Löschen</button>
       </div>

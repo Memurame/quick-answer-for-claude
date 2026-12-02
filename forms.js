@@ -333,24 +333,161 @@
     return true;
   }
 
-  const MARK_ATTR = "data-cqa-mark";
-  function mark(item, confidence) {
-    if (confidence === "high") return;
-    item.setAttribute(MARK_ATTR, "");
-    item.style.outline = confidence === "low" ? "2px dashed #d64545" : "2px dashed #d6a028";
-    item.style.outlineOffset = "4px";
+  /* ---------------- Markierungen ---------------- */
+
+  // Jede Markierung legt eine Aufräumfunktion ab; clearMarks() macht alles rückgängig.
+  let marks = [];
+  function styleMark(el, css) {
+    if (!el) return;
+    for (const [k, v] of Object.entries(css)) el.style[k] = v;
+    marks.push(() => {
+      for (const k of Object.keys(css)) el.style[k] = "";
+    });
   }
   function clearMarks() {
-    for (const el of document.querySelectorAll(`[${MARK_ATTR}]`)) {
-      el.style.outline = "";
-      el.style.outlineOffset = "";
-      el.removeAttribute(MARK_ATTR);
+    for (const undo of marks) {
+      try {
+        undo();
+      } catch (_) {}
     }
+    marks = [];
   }
 
+  const MARK_CSS = {
+    unsure: { outline: "2px dashed #d6a028", outlineOffset: "4px" },
+    lowConf: { outline: "2px dashed #d64545", outlineOffset: "4px" },
+    wrongItem: { outline: "2px solid #d64545", outlineOffset: "4px" },
+    correct: {
+      background: "rgba(46,158,91,.28)",
+      outline: "2px solid #2e9e5b",
+      outlineOffset: "1px",
+      borderRadius: "4px",
+    },
+    wrongPick: {
+      background: "rgba(214,69,69,.22)",
+      outline: "2px solid #d64545",
+      outlineOffset: "1px",
+      borderRadius: "4px",
+    },
+  };
+
+  function markConfidence(item, confidence) {
+    if (confidence === "high") return;
+    styleMark(item, confidence === "low" ? MARK_CSS.lowConf : MARK_CSS.unsure);
+  }
+
+  /** Sichtbarer Kasten einer Option (Eingaben selbst sind oft unsichtbar). */
+  function boxOf(el, matrix) {
+    if (matrix) return el.closest("td, [role='cell'], [role='gridcell']") || el.closest("label") || el;
+    return (
+      el.closest("[data-automation-id='choiceItem']") ||
+      el.closest("label") ||
+      el.closest("[role='radio'], [role='checkbox']") ||
+      el
+    );
+  }
+
+  /** Kleiner Hinweis unter der Frage (z. B. korrekte Text- oder Dropdown-Antwort). */
+  function addHint(item, label, text, color) {
+    const d = document.createElement("div");
+    d.style.cssText =
+      `margin:8px 0 2px;padding:6px 8px;border-radius:6px;border-left:3px solid ${color};` +
+      `background:${color}22;font:13px/1.4 system-ui,sans-serif;color:inherit;white-space:pre-wrap;word-break:break-word;`;
+    const b = document.createElement("b");
+    b.textContent = label + " ";
+    d.append(b, document.createTextNode(text));
+    item.appendChild(d);
+    marks.push(() => d.remove());
+  }
+
+  /* ---------------- Bestehende Antworten ---------------- */
+
+  /** Aktueller Zustand einer Frage oder null, wenn noch nichts beantwortet ist. */
+  function currentAnswer(q) {
+    if (q.kind === "single") {
+      const i = q.optionEls.findIndex(isChecked);
+      return i < 0 ? null : { choices: [i] };
+    }
+    if (q.kind === "multi") {
+      const c = q.optionEls.map((el, i) => (isChecked(el) ? i : -1)).filter((i) => i >= 0);
+      return c.length ? { choices: c } : null;
+    }
+    if (q.kind === "matrix") {
+      const rows = q.groups.map((g) => g.findIndex(isChecked));
+      return rows.some((c) => c >= 0) ? { rows } : null;
+    }
+    if (q.kind === "dropdown") {
+      if (q.selectEl) {
+        if (!q.selectEl.value) return null;
+        const i = q.selectOpts.indexOf(q.selectEl.selectedOptions[0]);
+        return i < 0 ? null : { choices: [i] };
+      }
+      const shown = clean(q.trigger.innerText || q.trigger.textContent);
+      const i = q.options.findIndex((o) => o && (shown === o || shown.startsWith(o)));
+      return i < 0 ? null : { choices: [i] };
+    }
+    if (q.kind === "text") {
+      const v = q.textEl.value || "";
+      return v.trim() ? { text: v } : null;
+    }
+    return null;
+  }
+
+  function normText(s) {
+    let t = clean(s).toLowerCase().replace(/[.!]+$/, "");
+    // Zahlen tolerant vergleichen: „3,50“ == „3.5“, Tausender-Apostroph ignorieren
+    const num = t.replace(/['’\s]/g, "").replace(",", ".");
+    if (/^-?\d+(\.\d+)?$/.test(num)) return String(parseFloat(num));
+    return t;
+  }
+
+  /**
+   * Vergleicht eine bestehende Antwort mit Claudes Antwort und markiert Abweichungen.
+   * Nichts wird verändert. Rückgabe: "kept" (stimmt) oder "wrong".
+   */
+  function checkExisting(q, cur, a) {
+    if (q.kind === "single" || q.kind === "multi") {
+      const want = new Set(a.choices || []);
+      const have = new Set(cur.choices);
+      const same = want.size === have.size && [...want].every((i) => have.has(i));
+      if (same) return "kept";
+      styleMark(q.item, MARK_CSS.wrongItem);
+      q.optionEls.forEach((el, i) => {
+        if (want.has(i)) styleMark(boxOf(el), MARK_CSS.correct);
+        else if (have.has(i)) styleMark(boxOf(el), MARK_CSS.wrongPick);
+      });
+      return "wrong";
+    }
+    if (q.kind === "dropdown") {
+      const want = a.choices?.[0];
+      if (want == null || want === cur.choices[0]) return "kept";
+      styleMark(q.item, MARK_CSS.wrongItem);
+      styleMark(q.selectEl || q.trigger, MARK_CSS.wrongPick);
+      addHint(q.item, "✓ Korrekt:", q.options[want] ?? `#${want + 1}`, "#2e9e5b");
+      return "wrong";
+    }
+    if (q.kind === "text") {
+      if (!a.text || normText(a.text) === normText(cur.text)) return "kept";
+      // Freitext lässt sich nicht sinnvoll als „falsch“ bewerten → nur Vorschlag zeigen.
+      if (q.multiline) {
+        addHint(q.item, "💡 Vorschlag von Claude:", a.text, "#2c6bb0");
+        return "kept";
+      }
+      styleMark(q.item, MARK_CSS.wrongItem);
+      styleMark(q.textEl, MARK_CSS.wrongPick);
+      addHint(q.item, "✓ Korrekt:", a.text, "#2e9e5b");
+      return "wrong";
+    }
+    return "kept";
+  }
+
+  /* ---------------- Ausfüllen ---------------- */
+
   async function fill(answers) {
+    clearMarks();
     const byId = new Map(answers.map((a) => [a.id, a]));
-    const result = { filled: [], failed: [] };
+    // filled = neu ausgefüllt · kept = war schon richtig beantwortet · wrong = bestehende Antwort weicht ab
+    const result = { filled: [], failed: [], kept: [], wrong: [], current: {} };
     for (const q of lastScan.questions) {
       const a = byId.get(q.id);
       if (!a) {
@@ -358,6 +495,44 @@
         continue;
       }
       try {
+        const cur = currentAnswer(q);
+        if (cur) result.current[q.id] = cur;
+
+        // Matrix: leere Zeilen ausfüllen, beantwortete Zeilen nur prüfen.
+        if (q.kind === "matrix") {
+          let filledAny = false;
+          let wrongAny = false;
+          (a.rows || []).forEach((col, r) => {
+            const group = q.groups[r];
+            const el = group?.[col];
+            if (!el) return;
+            const have = cur ? cur.rows[r] : -1;
+            if (have < 0) {
+              setChecked(el, true);
+              filledAny = true;
+            } else if (have !== col) {
+              wrongAny = true;
+              styleMark(boxOf(el, true), MARK_CSS.correct);
+              styleMark(boxOf(group[have], true), MARK_CSS.wrongPick);
+            }
+          });
+          await sleep(40);
+          if (wrongAny) {
+            styleMark(q.item, MARK_CSS.wrongItem);
+            result.wrong.push(q.id);
+          } else if (filledAny) {
+            result.filled.push(q.id);
+            markConfidence(q.item, a.confidence);
+          } else if (cur) result.kept.push(q.id);
+          else result.failed.push(q.id);
+          continue;
+        }
+
+        if (cur) {
+          result[checkExisting(q, cur, a)].push(q.id);
+          continue;
+        }
+
         let ok = false;
         if (q.kind === "single") {
           const el = q.optionEls[a.choices?.[0]];
@@ -369,14 +544,6 @@
           const want = new Set(a.choices || []);
           q.optionEls.forEach((el, i) => setChecked(el, want.has(i)));
           ok = want.size > 0;
-        } else if (q.kind === "matrix") {
-          (a.rows || []).forEach((col, r) => {
-            const el = q.groups[r]?.[col];
-            if (el) {
-              setChecked(el, true);
-              ok = true;
-            }
-          });
         } else if (q.kind === "dropdown") {
           ok = a.choices?.length ? await pickDropdown(q, a.choices[0]) : false;
         } else if (q.kind === "text") {
@@ -389,7 +556,7 @@
         await sleep(40);
         if (ok) {
           result.filled.push(q.id);
-          mark(q.item, a.confidence);
+          markConfidence(q.item, a.confidence);
         } else result.failed.push(q.id);
       } catch (_) {
         result.failed.push(q.id);

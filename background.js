@@ -16,7 +16,7 @@ const DEFAULTS = {
   model: "claude-opus-5-5",
   effort: "low",
   systemPrompt: DEFAULT_SYSTEM_PROMPT,
-  showToast: true,
+  toastStyle: "compact", // "compact" | "full" | "off"
   maxHistory: 200,
 };
 
@@ -60,6 +60,14 @@ async function getSettings() {
   const stored = await browser.storage.local.get(Object.keys(DEFAULTS));
   return { ...DEFAULTS, ...stored };
 }
+
+// Alte Checkbox „showToast“ (bis 1.1.0) in die neue Auswahl übernehmen.
+(async () => {
+  const { showToast, toastStyle } = await browser.storage.local.get(["showToast", "toastStyle"]);
+  if (showToast === undefined) return;
+  if (toastStyle === undefined && showToast === false) await browser.storage.local.set({ toastStyle: "off" });
+  await browser.storage.local.remove("showToast");
+})();
 
 /* ---------------- Verlauf ---------------- */
 
@@ -162,10 +170,10 @@ async function callClaude(settings, content, { structured = false, format = null
 
 async function toast(tabId, payload) {
   if (tabId == null) return;
-  const { showToast } = await getSettings();
-  if (!showToast && payload.kind !== "error") return;
+  const { toastStyle } = await getSettings();
+  if (toastStyle === "off" && payload.kind !== "error") return;
   try {
-    await browser.tabs.sendMessage(tabId, { type: "toast", ...payload }, { frameId: 0 });
+    await browser.tabs.sendMessage(tabId, { type: "toast", style: toastStyle, ...payload }, { frameId: 0 });
   } catch (_) {
     /* z. B. about:-Seiten ohne Content-Script */
   }
@@ -312,13 +320,17 @@ async function ask(req) {
       h.map((e) => (e.id === id ? { ...e, answer: text, structured, status: "done", model } : e))
     );
     await browser.storage.local.set({ activeAnswer: { id, text } });
+    // Antwort sofort in die Zwischenablage, damit sie mit Strg+V überall eingefügt werden kann.
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch (_) {}
     const insertKey = await getShortcut("insert-answer");
-    await toast(req.tabId, {
-      kind: "answer",
-      text,
-      structured,
-      head: insertKey ? `Antwort · ${insertKey} zum Einfügen` : "Antwort",
-    });
+    const head = ["Antwort", copied && "in Zwischenablage kopiert", insertKey && `${insertKey} zum Einfügen`]
+      .filter(Boolean)
+      .join(" · ");
+    await toast(req.tabId, { kind: "answer", text, structured, head, copied, insertKey });
   } catch (err) {
     await updateHistory((h) =>
       h.map((e) => (e.id === id ? { ...e, answer: err.message, status: "error" } : e))
@@ -457,6 +469,100 @@ function summarizeFormsAnswer(q, a) {
   return a.text || "";
 }
 
+/* ---------------- Forms-Export ---------------- */
+
+const FORMS_TYPE_LABEL = {
+  single: "Single-Choice",
+  multi: "Multiple-Choice",
+  matrix: "Matrix / Likert",
+  dropdown: "Dropdown",
+  text: "Text",
+};
+const CONF_LABEL = { high: "sicher", medium: "eher sicher", low: "unsicher" };
+
+/** Baut aus einem Forms-Verlaufseintrag eine Markdown-Datei. */
+function buildFormsMarkdown(entry) {
+  const x = entry.formsExport;
+  const esc = (s) => String(s ?? "").replace(/\|/g, "\\|").replace(/\n/g, " ");
+  const date = new Date(entry.ts).toLocaleString("de-CH");
+  const out = [`# ${x.title || "Formular"}`, ""];
+  if (x.description) out.push(x.description, "");
+  out.push(`- Quelle: ${x.url || "–"}`, `- Erstellt: ${date}`, `- Modell: ${entry.model || "–"}`, "");
+  out.push("Legende: ✅ = korrekte Antwort laut Claude · ❌ = deine abweichende Antwort", "");
+
+  x.questions.forEach((q, i) => {
+    const a = q.answer || {};
+    const cur = q.current || {};
+    out.push("---", "", `## ${i + 1}. ${q.question}`, "");
+    out.push(`*${FORMS_TYPE_LABEL[q.type] || q.type}*` + (a.confidence ? ` · Sicherheit: ${CONF_LABEL[a.confidence] || a.confidence}` : ""), "");
+    if (q.context && q.context !== q.question) out.push(`> ${q.context.replace(/\n/g, "\n> ")}`, "");
+
+    if (q.type === "single" || q.type === "multi" || q.type === "dropdown") {
+      const want = new Set(a.choices || []);
+      const have = new Set(q.status === "wrong" ? cur.choices || [] : []);
+      (q.options || []).forEach((opt, j) => {
+        const ok = want.has(j);
+        const bad = have.has(j) && !ok;
+        out.push(`- ${ok ? "✅" : bad ? "❌" : "⬜"} ${ok ? `**${opt}**` : opt}`);
+      });
+      out.push("");
+    } else if (q.type === "matrix") {
+      const cols = q.columns || [];
+      out.push(`| Aussage | ${cols.map(esc).join(" | ")} |`, `|---|${cols.map(() => ":---:").join("|")}|`);
+      (q.rows || []).forEach((row, r) => {
+        const want = a.rows?.[r];
+        const have = cur.rows?.[r] ?? -1;
+        const cells = cols.map((_, c) => (c === want ? "✅" : c === have ? "❌" : ""));
+        out.push(`| ${esc(row)} | ${cells.join(" | ")} |`);
+      });
+      out.push("");
+    } else if (q.type === "text") {
+      out.push(`**Antwort:** ${a.text || "–"}`, "");
+      if (q.status === "wrong" && cur.text) out.push(`❌ Deine Antwort: ${cur.text}`, "");
+    }
+    if (a.note) out.push(`💡 ${a.note}`, "");
+  });
+
+  if (x.unsupported?.length) {
+    out.push("---", "", "## Nicht unterstützte Fragen", "", ...x.unsupported.map((t) => `- ${t}`), "");
+  }
+  return out.join("\n");
+}
+
+async function downloadForms(id) {
+  const { history = [] } = await browser.storage.local.get("history");
+  const entry = history.find((e) => e.id === id);
+  if (!entry?.formsExport) throw new Error("Keine Formulardaten für den Export vorhanden.");
+  const md = buildFormsMarkdown(entry);
+  const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const d = new Date(entry.ts);
+  const stamp = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}_${String(d.getHours()).padStart(2, "0")}${String(d.getMinutes()).padStart(2, "0")}`;
+  const name = (entry.formsExport.title || "Formular").replace(/[\\/:*?"<>|]+/g, "").replace(/\s+/g, " ").trim().slice(0, 80) || "Formular";
+  try {
+    await browser.downloads.download({ url, filename: `${name} ${stamp}.md`, saveAs: false });
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+  return true;
+}
+
+/** „Deine Antwort → korrekt“ für eine bereits ausgefüllte, abweichende Frage. */
+function describeWrong(q, cur, a) {
+  if (q.type === "matrix") {
+    return (a?.rows || [])
+      .map((c, r) => {
+        const have = cur?.rows?.[r] ?? -1;
+        if (have < 0 || have === c) return null;
+        const col = (i) => q.columns?.[i] ?? "#" + (i + 1);
+        return `${q.rows?.[r] ?? "Zeile " + (r + 1)}: ✗ ${col(have)} → ✓ ${col(c)}`;
+      })
+      .filter(Boolean)
+      .join("\n");
+  }
+  return `✗ ${summarizeFormsAnswer(q, cur) || "–"}\n✓ ${summarizeFormsAnswer(q, a) || "–"}`;
+}
+
 async function fillForms(tab) {
   const settings = await getSettings();
   if (!settings.apiKey) {
@@ -520,44 +626,98 @@ async function fillForms(tab) {
     const answers = structured?.answers;
     if (!Array.isArray(answers)) throw new Error("Antwort von Claude konnte nicht gelesen werden.");
 
-    let result = { filled: [], failed: [] };
+    let result = { filled: [], failed: [], kept: [], wrong: [], current: {} };
     try {
-      result = (await browser.tabs.sendMessage(tab.id, { type: "formsFill", scanId, answers })) || result;
+      result = { ...result, ...(await browser.tabs.sendMessage(tab.id, { type: "formsFill", scanId, answers })) };
     } catch (_) {}
     const filled = new Set(result.filled);
+    const kept = new Set(result.kept);
+    const wrong = new Set(result.wrong);
 
     const byId = new Map(answers.map((a) => [a.id, a]));
     const items = questions.map((q) => {
       const a = byId.get(q.id);
+      const status = wrong.has(q.id) ? "wrong" : kept.has(q.id) ? "kept" : filled.has(q.id) ? "filled" : "miss";
+      let value = summarizeFormsAnswer(q, a) || "– keine Antwort";
+      if (status === "wrong") value = describeWrong(q, result.current[q.id], a);
+      else if (status === "kept") value = "✓ " + value;
       return {
         label: q.question,
-        value: summarizeFormsAnswer(q, a) || "– keine Antwort",
+        value,
         confidence: a?.confidence || "",
         note: a?.note || "",
-        filled: filled.has(q.id),
+        filled: status !== "miss",
+        status,
       };
     });
     for (const u of scan.unsupported || []) {
-      items.push({ label: u.title, value: "– nicht unterstützt", confidence: "", note: "", filled: false });
+      items.push({ label: u.title, value: "– nicht unterstützt", confidence: "", note: "", filled: false, status: "miss" });
     }
 
-    const notFilled = items.filter((it) => !it.filled).length;
-    const unsure = items.filter((it) => it.filled && it.confidence !== "high").length;
+    const notFilled = items.filter((it) => it.status === "miss").length;
+    const unsure = items.filter((it) => it.status === "filled" && it.confidence !== "high").length;
     const summary =
       `${filled.size} von ${items.length} Fragen ausgefüllt` +
+      (kept.size ? ` · ${kept.size} schon richtig beantwortet` : "") +
+      (wrong.size ? ` · ${wrong.size} bestehende Antwort${wrong.size === 1 ? "" : "en"} vermutlich falsch (rot markiert, korrekt = grün)` : "") +
       (notFilled ? ` · ${notFilled} bitte selbst beantworten` : "") +
       (unsure ? ` · ${unsure} unsicher (markiert)` : "");
     const formsStructured = { kind: "forms", items, note: summary };
     const text = items.map((it, i) => `${i + 1}. ${it.label}\n   → ${it.value.replace(/\n/g, "\n     ")}`).join("\n");
 
+    // Rohdaten für den Export (Fragen, alle Optionen, korrekte und bestehende Antworten)
+    const formsExport = {
+      title: scan.formTitle || "",
+      description: scan.formDescription || "",
+      url: tab.url || "",
+      questions: questions.map(({ images, ...q }) => ({
+        ...q,
+        answer: byId.get(q.id) || null,
+        current: result.current[q.id] || null,
+        status: items[questions.indexOf(q)]?.status,
+      })),
+      unsupported: (scan.unsupported || []).map((u) => u.title),
+    };
+
     await updateHistory((h) =>
-      h.map((e) => (e.id === id ? { ...e, answer: text, structured: formsStructured, status: "done", model } : e))
+      h.map((e) =>
+        e.id === id ? { ...e, answer: text, structured: formsStructured, formsExport, status: "done", model } : e
+      )
     );
+    // Popup nur mit Status; die vollständige Liste steht im Verlauf der Sidebar.
+    const statusLines = [
+      `✓ ${filled.size} von ${items.length} Fragen ausgefüllt`,
+      kept.size && `✓ ${kept.size} schon richtig beantwortet`,
+      unsure && `⚠ ${unsure} unsicher (gestrichelt markiert)`,
+      notFilled && `✎ ${notFilled} bitte selbst beantworten`,
+    ].filter(Boolean);
+    const wrongItems = items
+      .map((it, i) => ({ ...it, n: i + 1 }))
+      .filter((it) => it.status === "wrong");
+    if (wrongItems.length) {
+      statusLines.push(
+        "",
+        `✗ ${wrongItems.length} falsch ausgefüllt (rot markiert, korrekt = grün):`,
+        ...wrongItems.map((it) => `   ${it.n}. ${it.label.length > 70 ? it.label.slice(0, 69) + "…" : it.label}`)
+      );
+    }
     await toast(tab.id, {
       kind: "answer",
-      text,
-      structured: formsStructured,
+      text: statusLines.join("\n"),
+      copy: false,
+      download: id,
       head: "Formular ausgefüllt · bitte prüfen, dann selbst auf „Weiter“ klicken",
+      compact: {
+        text: [
+          `${filled.size}/${items.length} ausgefüllt`,
+          unsure && `${unsure} unsicher`,
+          wrongItems.length && `${wrongItems.length} falsch`,
+          notFilled && `${notFilled} offen`,
+        ]
+          .filter(Boolean)
+          .join(" · "),
+        confidence: wrongItems.length || notFilled ? "low" : unsure ? "medium" : "high",
+      },
     });
   } catch (err) {
     await updateHistory((h) =>
@@ -639,6 +799,14 @@ browser.runtime.onMessage.addListener((msg) => {
       }
       return ask({ kind: "image", canvas, text: msg.text || "", tabId: null, url });
     });
+  }
+  if (msg.type === "downloadForms") {
+    return downloadForms(msg.id);
+  }
+  if (msg.type === "copyText") {
+    // Im Hintergrund kopieren: klappt auch auf Seiten, auf denen navigator.clipboard
+    // im Content-Script fehlt (http) oder per Permissions-Policy gesperrt ist.
+    return navigator.clipboard.writeText(msg.text || "").then(() => true);
   }
   if (msg.type === "testKey") {
     return getSettings().then(async (s) => {

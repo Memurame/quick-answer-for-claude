@@ -71,30 +71,71 @@
     const root = toastHost.attachShadow({ mode: "closed" });
     root.innerHTML = `
       <style>
-        .t { font: 13px/1.4 system-ui, sans-serif; width: max-content; max-width: min(440px, calc(100vw - 32px));
-             padding: 10px 12px; border-radius: 10px; background: #1f1e1c; color: #f5f4ef;
+        .t { font: 12px/1.35 system-ui, sans-serif; width: max-content; max-width: min(340px, calc(100vw - 32px));
+             padding: 8px 10px; border-radius: 10px; background: #1f1e1c; color: #f5f4ef;
              box-shadow: 0 6px 24px rgba(0,0,0,.35); word-break: break-word; opacity: .97; }
         .t.error { background: #8a1c1c; }
         .t.info { background: #2c4a6b; }
         .top { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
         .h { font-size: 11px; opacity: .7; flex: 1; }
-        .x { all: unset; cursor: pointer; opacity: .6; font-size: 14px; padding: 0 2px; }
+        .x { all: unset; cursor: pointer; opacity: .6; font-size: 13px; padding: 0 2px; }
         .x:hover { opacity: 1; }
-        .b { max-height: min(60vh, 520px); overflow: auto; white-space: pre-wrap; }
+        .c { all: unset; cursor: pointer; font-size: 11px; padding: 1px 7px; border-radius: 4px;
+             background: rgba(255,255,255,.14); }
+        .c:hover { background: rgba(255,255,255,.26); }
+        .c[hidden] { display: none; }
+        .b { max-height: min(45vh, 380px); overflow: auto; white-space: pre-wrap; }
         .b.rich { white-space: normal; }
+        .b .cqa-main { font-size: 1.1em; }
+        .t.compact { max-width: min(280px, calc(100vw - 32px)); padding: 5px 11px; border-radius: 12px;
+                     opacity: .88; box-shadow: 0 3px 12px rgba(0,0,0,.25); cursor: default; }
+        .t.compact .top { display: none; }
+        .t.compact .b { white-space: normal; max-height: none; overflow: visible; }
+        .spin { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%;
+                border: 1.5px solid currentColor; border-right-color: transparent; vertical-align: -1px;
+                animation: r .8s linear infinite; opacity: .7; }
+        @keyframes r { to { transform: rotate(360deg); } }
       </style>
-      <div class="t"><div class="top"><div class="h"></div><button class="x" title="Schliessen">✕</button></div><div class="b"></div></div>`;
+      <div class="t"><div class="top"><div class="h"></div><button class="c" title="Antwort in die Zwischenablage kopieren" hidden>Kopieren</button><button class="c d" title="Fragen, alle Antworten und die korrekte Lösung als Datei speichern" hidden>Herunterladen</button><button class="x" title="Schliessen">✕</button></div><div class="b"></div></div>`;
     toastHost._box = root.querySelector(".t");
     toastHost._head = root.querySelector(".h");
     toastHost._body = root.querySelector(".b");
+    toastHost._copy = root.querySelector(".c:not(.d)");
+    toastHost._dl = root.querySelector(".d");
+    toastHost._dl.addEventListener("click", async () => {
+      const btn = toastHost._dl;
+      try {
+        await browser.runtime.sendMessage({ type: "downloadForms", id: toastHost._downloadId });
+        btn.textContent = "Gespeichert ✓";
+      } catch (_) {
+        btn.textContent = "Fehlgeschlagen";
+      }
+      setTimeout(() => (btn.textContent = "Herunterladen"), 1500);
+    });
     if (window.CQARender) {
       const style = document.createElement("style");
-      style.textContent = window.CQARender.CSS;
+      style.textContent = window.CQARender.CSS + window.CQARender.COMPACT_CSS;
       root.appendChild(style);
     }
     root.querySelector(".x").addEventListener("click", hideToast);
-    // Beim Lesen nicht automatisch ausblenden.
-    toastHost._box.addEventListener("mouseenter", () => clearTimeout(toastTimer));
+    toastHost._copy.addEventListener("click", async () => {
+      const btn = toastHost._copy;
+      try {
+        await browser.runtime.sendMessage({ type: "copyText", text: toastHost._text || "" });
+        btn.textContent = "Kopiert ✓";
+      } catch (_) {
+        btn.textContent = "Fehlgeschlagen";
+      }
+      setTimeout(() => (btn.textContent = "Kopieren"), 1200);
+    });
+    // Beim Lesen nicht automatisch ausblenden; kompaktes Popup klappt zur vollen Ansicht auf.
+    toastHost._box.addEventListener("mouseenter", () => {
+      clearTimeout(toastTimer);
+      const p = toastHost?._payload;
+      if (p && toastHost._box.classList.contains("compact") && p.kind !== "loading") {
+        renderToast(toastHost, p, false);
+      }
+    });
     toastHost._box.addEventListener("mouseleave", () => {
       if (toastHost?._kind && toastHost._kind !== "loading") toastTimer = setTimeout(hideToast, 4000);
     });
@@ -108,10 +149,45 @@
     toastHost = null;
   }
 
-  function showToast({ kind, text, head, structured }) {
+  function showToast(payload) {
     const host = ensureToast();
+    const { kind, structured } = payload;
     host._kind = kind;
-    host._box.className = "t " + (kind === "error" ? "error" : kind === "info" ? "info" : "");
+    host._payload = payload;
+    // Fehler immer ausführlich, damit sie nicht übersehen werden.
+    const compact = payload.style === "compact" && kind !== "error";
+    renderToast(host, payload, compact);
+    clearTimeout(toastTimer);
+    if (kind !== "loading") {
+      let ms;
+      if (compact) {
+        const list = kind === "answer" && (structured?.items?.length || payload.compact);
+        ms = list || structured?.kind === "number" ? 8000 : 3000;
+      } else {
+        // Längere Antworten länger stehen lassen.
+        ms = kind === "answer" ? (structured?.items?.length ? 25000 : 15000) : 5000;
+      }
+      toastTimer = setTimeout(hideToast, ms);
+    }
+  }
+
+  function renderToast(host, payload, compact) {
+    const { kind, text, head, structured, copy, download } = payload;
+    host._box.className =
+      "t " + (kind === "error" ? "error" : kind === "info" ? "info" : "") + (compact ? " compact" : "");
+    if (compact) {
+      host._text = text;
+      if (kind === "loading") {
+        const s = document.createElement("span");
+        s.className = "spin";
+        host._body.replaceChildren(s, document.createTextNode("Claude"));
+      } else if (kind === "answer" && window.CQARender) {
+        host._body.replaceChildren(window.CQARender.renderCompact(structured, payload));
+      } else {
+        host._body.textContent = text;
+      }
+      return;
+    }
     const heads = {
       loading: "Claude",
       answer: "Antwort",
@@ -119,16 +195,14 @@
       info: "Hinweis",
     };
     host._head.textContent = head || heads[kind] || "Claude";
+    host._text = text;
+    host._copy.hidden = kind !== "answer" || !text || copy === false;
+    host._downloadId = download || null;
+    host._dl.hidden = !download;
     const rich = kind === "answer" && structured && window.CQARender;
     host._body.classList.toggle("rich", !!rich);
     if (rich) host._body.replaceChildren(window.CQARender.render(structured, text));
     else host._body.textContent = text;
-    clearTimeout(toastTimer);
-    if (kind !== "loading") {
-      // Längere Antworten länger stehen lassen.
-      const ms = kind === "answer" ? (structured?.items?.length ? 25000 : 15000) : 5000;
-      toastTimer = setTimeout(hideToast, ms);
-    }
   }
 
   /* ---------------- Bereichsauswahl ---------------- */

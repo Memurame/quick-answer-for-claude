@@ -53,6 +53,8 @@
               border-radius: 6px; border-left: 3px solid #2e9e5b; background: rgba(127,127,127,.08); }
     .cqa-fq.medium { border-left-color: #d6a028; }
     .cqa-fq.low, .cqa-fq.miss { border-left-color: #d64545; }
+    .cqa-fq.wrong { border-left-color: #d64545; background: rgba(214,69,69,.16); }
+    .cqa-fq.kept { border-left-color: #2e9e5b; opacity: .75; }
     .cqa-fq-n { grid-row: span 3; font-size: 11px; font-weight: 700; opacity: .6; padding-top: 1px; }
     .cqa-fq-q { font-size: 11px; opacity: .75; word-break: break-word; overflow: hidden;
                 display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
@@ -63,7 +65,9 @@
   function renderForms(s, root) {
     const list = el("ol", "cqa-rows");
     (s.items || []).forEach((it, i) => {
-      const row = el("li", "cqa-fq " + (it.filled ? it.confidence || "" : "miss"));
+      const cls =
+        it.status === "wrong" || it.status === "kept" ? it.status : it.filled ? it.confidence || "" : "miss";
+      const row = el("li", "cqa-fq " + cls);
       row.append(el("span", "cqa-fq-n", String(i + 1)));
       const q = el("span", "cqa-fq-q", it.label || "");
       q.title = it.label || "";
@@ -123,5 +127,75 @@
     return root;
   }
 
-  window.CQARender = { render, CSS };
+  /* ---------- Kompakt-Darstellung (kleines Popup) ---------- */
+
+  const COMPACT_CSS = `
+    .cqc { display: flex; gap: 7px; align-items: flex-start; }
+    .cqc-dot { flex: none; width: 7px; height: 7px; margin-top: .45em; border-radius: 50%; background: #8a8a8a; }
+    .cqc-dot.high { background: #2e9e5b; }
+    .cqc-dot.medium { background: #d6a028; }
+    .cqc-dot.low { background: #d64545; }
+    .cqc-body { display: grid; gap: 2px; min-width: 0; }
+    .cqc-line { word-break: break-word; overflow: hidden; display: -webkit-box;
+                -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+    .cqc-strong { font-weight: 700; }
+    .cqc-key { opacity: .6; margin-left: 6px; font-size: .92em; }
+    .cqc-m { display: flex; flex-wrap: wrap; gap: 2px 9px; font-variant-numeric: tabular-nums; }
+    .cqc-m .pos { color: #5fd08f; }
+    .cqc-m .neg { color: #f07a7a; }
+  `;
+
+  function truncate(t, n) {
+    t = String(t || "").trim();
+    return t.length > n ? t.slice(0, n - 1) + "…" : t;
+  }
+
+  /**
+   * Kurzform einer Antwort: Textantwort → nur „kopiert“-Hinweis, Auswahl → nur richtige Optionen,
+   * Zuordnung → „1 ✓ 2 ✗ …“, Rechnung → nur Ergebnis.
+   * @param {object|null} s  strukturierte Antwort
+   * @param {object} opt  { text, copied, insertKey, compact: {text, confidence} }
+   */
+  function renderCompact(s, opt = {}) {
+    const root = el("div", "cqc");
+    const conf = opt.compact?.confidence || s?.confidence || "";
+    root.append(el("span", "cqc-dot " + conf));
+    const body = el("div", "cqc-body");
+    root.append(body);
+
+    const ready = () => {
+      const line = el("div", "cqc-line", opt.copied ? "Antwort kopiert" : "Antwort bereit");
+      if (opt.insertKey) line.append(el("span", "cqc-key", opt.insertKey));
+      body.append(line);
+    };
+
+    if (opt.compact?.text) {
+      body.append(el("div", "cqc-line", opt.compact.text));
+      return root;
+    }
+    const items = Array.isArray(s?.items) ? s.items : [];
+
+    if (s?.kind === "choice" && items.length) {
+      const right = items.filter((it) => it.verdict === "positive");
+      if (!right.length) ready();
+      right.forEach((it) => body.append(el("div", "cqc-line cqc-strong", "✓ " + truncate(it.label, 120))));
+    } else if (s?.kind === "matrix" && items.length) {
+      const m = el("div", "cqc-m");
+      items.forEach((it, i) => {
+        const v = VERDICT[it.verdict] || VERDICT.neutral;
+        const sym = it.verdict === "neutral" || !VERDICT[it.verdict] ? truncate(it.value, 14) || v.icon : v.icon;
+        const cell = el("span", v.cls);
+        cell.append(el("span", null, `${i + 1} `), el("b", null, sym));
+        m.append(cell);
+      });
+      body.append(m);
+    } else if (s?.kind === "number" && s.answer) {
+      body.append(el("div", "cqc-line cqc-strong", truncate(s.answer, 60)));
+    } else {
+      ready();
+    }
+    return root;
+  }
+
+  window.CQARender = { render, renderCompact, CSS, COMPACT_CSS };
 })();

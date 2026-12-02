@@ -2,7 +2,6 @@
 
 const listEl = document.getElementById("list");
 const tpl = document.getElementById("item-tpl");
-const activeEl = document.getElementById("active-text");
 const filterEl = document.getElementById("filter");
 const askForm = document.getElementById("ask-form");
 const askInput = document.getElementById("ask-input");
@@ -18,7 +17,6 @@ let keys = {};
 async function loadShortcuts() {
   const cmds = await browser.commands.getAll();
   keys = Object.fromEntries(cmds.map((c) => [c.name, c.shortcut || ""]));
-  document.getElementById("insert-kbd").textContent = keys["insert-answer"] || "";
 }
 
 const timeFmt = new Intl.DateTimeFormat("de-CH", {
@@ -34,9 +32,6 @@ function shortModel(m) {
 }
 
 function render() {
-  activeEl.textContent = activeAnswer?.text || "–";
-  activeEl.classList.toggle("muted", !activeAnswer?.text);
-
   const q = filterEl.value.trim().toLowerCase();
   const items = q
     ? history.filter((e) => (e.question + " " + (e.answer || "")).toLowerCase().includes(q))
@@ -86,6 +81,9 @@ function render() {
       acts.querySelector('[data-act="use"]').remove();
       acts.querySelector('[data-act="copy"]').remove();
     }
+    if (e.status !== "done" || !e.formsExport) {
+      acts.querySelector('[data-act="download"]').remove();
+    }
     if (e.kind !== "text" || e.status === "pending") {
       acts.querySelector('[data-act="retry"]').remove();
     }
@@ -128,6 +126,14 @@ listEl.addEventListener("click", async (ev) => {
     await navigator.clipboard.writeText(entry.answer);
     ev.target.textContent = "Kopiert ✓";
     setTimeout(() => (ev.target.textContent = "Kopieren"), 1200);
+  } else if (act === "download") {
+    try {
+      await browser.runtime.sendMessage({ type: "downloadForms", id: entry.id });
+      ev.target.textContent = "Gespeichert ✓";
+    } catch (err) {
+      ev.target.textContent = "Fehlgeschlagen";
+    }
+    setTimeout(() => (ev.target.textContent = "Herunterladen"), 1500);
   } else if (act === "retry") {
     browser.runtime.sendMessage({ type: "askManual", text: entry.question });
   } else if (act === "delete") {

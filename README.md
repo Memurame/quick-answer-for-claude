@@ -22,8 +22,8 @@ Firefox-Erweiterung, die markierten Text oder einen Bildschirmausschnitt an Clau
   Dazu zeigt jede Antwort an, wie sicher sich Claude ist (sicher / eher sicher / unsicher), und gibt höchstens einen Satz Begründung.
 - **Einfügen per Tastenkürzel:** in normale Eingabefelder, Textfelder und Rich-Text-Editoren, auch in iframes und auf Seiten mit React oder Vue. Ist kein Feld fokussiert, wird die Antwort in die Zwischenablage kopiert.
 - **Verlauf in der Sidebar:** durchsuchen, kopieren, löschen, eigene Fragen eintippen, auch mit einem per Strg+V eingefügten Bild aus der Zwischenablage. Mit „Als aktuelle setzen“ wird eine frühere Antwort wieder zur Antwort für das Einfüge-Kürzel.
-- **Popup auf der Seite:** zeigt kurz den Status und die Antwort an. Es bleibt stehen, solange die Maus darüber ist, und lässt sich abschalten.
-- **Microsoft-Forms-Modus:** liest alle Fragen der aktuellen Formularseite aus (Single-/Multiple-Choice, Bewertung, Likert-Matrix, Dropdown, Text, Zahl, Datum, inkl. Bilder), lässt sie in einem Durchgang von Claude beantworten und füllt die Antworten direkt ein. Unsichere Antworten werden auf der Seite gestrichelt markiert (gelb = eher sicher, rot = unsicher). Auf „Weiter“ bzw. „Absenden“ klickst du selbst; danach auf der nächsten Seite einfach wieder das Kürzel drücken. Jede Seite landet als kompakte Liste (Frage → Antwort) im Verlauf. Rangfolge- und Datei-Upload-Fragen werden übersprungen.
+- **Popup auf der Seite:** standardmässig kompakt, damit es nicht ablenkt: Textantworten zeigen nur „Antwort kopiert“, bei Single-/Multiple-Choice erscheinen nur die richtigen Optionen, bei Zuordnungen eine Zeile wie „1 ✓ 2 ✗ 3 ✓“ und bei Rechnungen nur das Ergebnis. Ein farbiger Punkt zeigt die Sicherheit. Fährt man mit der Maus darüber, klappt es zur ausführlichen Ansicht auf und bleibt stehen. In den Einstellungen lässt es sich auf „Ausführlich“ (immer alles) oder „Aus“ stellen; die vollständige Antwort steht immer in der Sidebar.
+- **Microsoft-Forms-Modus:** liest alle Fragen der aktuellen Formularseite aus (Single-/Multiple-Choice, Bewertung, Likert-Matrix, Dropdown, Text, Zahl, Datum, inkl. Bilder), lässt sie in einem Durchgang von Claude beantworten und füllt die Antworten direkt ein. Unsichere Antworten werden auf der Seite gestrichelt markiert (gelb = eher sicher, rot = unsicher). Bereits ausgefüllte Felder werden nie überschrieben: Weicht deine Antwort von der von Claude ab, wird die Frage rot umrandet, deine Auswahl rot und die korrekte Antwort grün hinterlegt (bei Text und Dropdown als grüner Hinweis unter der Frage). Auf „Weiter“ bzw. „Absenden“ klickst du selbst; danach auf der nächsten Seite einfach wieder das Kürzel drücken. Jede Seite landet als kompakte Liste (Frage → Antwort) im Verlauf. Über „Herunterladen“ (im Popup oder beim Eintrag in der Sidebar) lassen sich alle Fragen mit sämtlichen Antwortmöglichkeiten und der korrekten Lösung als Markdown-Datei speichern. Rangfolge- und Datei-Upload-Fragen werden übersprungen.
 - **Eigene Tastenkürzel:** direkt in den Einstellungen festlegen.
 
 ## Installation
@@ -67,7 +67,7 @@ Normale Firefox-Versionen installieren nur signierte Erweiterungen. Es gibt zwei
 | Modell | Claude Opus 5.5 | Sonnet 5.5 ist schneller und günstiger, Haiku 5.5 am schnellsten. |
 | Denktiefe (`effort`) | `low` | `medium` oder `high` für knifflige Rechen- und Logikaufgaben, dauert aber länger. |
 | System-Prompt | kurz und präzise antworten | Die Anweisungen für das Antwortformat werden automatisch angehängt. |
-| Popup auf der Seite | an | |
+| Popup auf der Seite | Kompakt | Kompakt, Ausführlich oder Aus. Fehler werden immer angezeigt. |
 | Max. Einträge im Verlauf | 200 | Ältere Einträge werden automatisch gelöscht. |
 
 ## Bedienung
