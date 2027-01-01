@@ -84,6 +84,12 @@ function updateHistory(mutator) {
   return run;
 }
 
+/** Löscht die Antwort fürs Einfüge-Kürzel; mit id nur, wenn sie zu diesem Eintrag gehört. */
+async function forgetActiveAnswer(id) {
+  const { activeAnswer } = await browser.storage.local.get("activeAnswer");
+  if (id === undefined || activeAnswer?.id === id) await browser.storage.local.remove("activeAnswer");
+}
+
 function newId() {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 }
@@ -94,9 +100,9 @@ function newId() {
  * @param {object} [opts]
  * @param {boolean} [opts.structured]  Standard-Antwortformat (ANSWER_SCHEMA)
  * @param {{schema: object, guide: string}} [opts.format]  eigenes JSON-Format
- * @param {number} [opts.maxTokens]
+ * @param {number} [opts.maxTokens]  Obergrenze inkl. Denken
  */
-async function callClaude(settings, content, { structured = false, format = null, maxTokens = 4096 } = {}) {
+async function callClaude(settings, content, { structured = false, format = null, maxTokens = 16000 } = {}) {
   if (structured && !format) format = { schema: ANSWER_SCHEMA, guide: FORMAT_GUIDE };
   const headers = {
     "content-type": "application/json",
@@ -141,6 +147,13 @@ async function callClaude(settings, content, { structured = false, format = null
     const cat = data.stop_details?.category ? ` (${data.stop_details.category})` : "";
     throw new Error("Claude hat die Anfrage abgelehnt" + cat + ".");
   }
+  if (data.stop_reason === "schema_enforcement_failed") {
+    throw new Error("Claude konnte das Antwortformat nicht einhalten – bitte nochmals versuchen.");
+  }
+  // Abgeschnittenes JSON ist unbrauchbar und darf nicht als Antwort in der Zwischenablage landen.
+  if (format && data.stop_reason === "max_tokens") {
+    throw new Error("Antwort abgeschnitten (zu lang) – weniger auf einmal fragen oder „effort“ senken.");
+  }
   const text = (data.content || [])
     .filter((b) => b.type === "text")
     .map((b) => b.text)
@@ -156,11 +169,12 @@ async function callClaude(settings, content, { structured = false, format = null
   let parsed = null;
   try {
     parsed = JSON.parse(text);
-  } catch (_) {
-    // z. B. bei max_tokens abgeschnitten → als Klartext anzeigen
+  } catch (_) {}
+  if (!parsed || typeof parsed !== "object") {
+    throw new Error("Antwort von Claude konnte nicht gelesen werden.");
   }
   return {
-    text: parsed?.answer?.trim() || text,
+    text: parsed.answer?.trim() || text,
     model: data.model || settings.model,
     structured: parsed,
   };
@@ -175,7 +189,16 @@ async function toast(tabId, payload) {
   try {
     await browser.tabs.sendMessage(tabId, { type: "toast", style: toastStyle, ...payload }, { frameId: 0 });
   } catch (_) {
-    /* z. B. about:-Seiten ohne Content-Script */
+    // Seiten ohne Content-Script (z. B. addons.mozilla.org): Fehler als Systemmeldung zeigen.
+    if (payload.kind !== "error") return;
+    await browser.notifications
+      .create({
+        type: "basic",
+        iconUrl: browser.runtime.getURL("icons/icon-96.png"),
+        title: "Quick Answer for Claude",
+        message: payload.text,
+      })
+      .catch(() => {});
   }
 }
 
@@ -353,8 +376,14 @@ async function captureRegion(tab) {
   try {
     sel = await browser.tabs.sendMessage(tab.id, { type: "selectRegion" }, { frameId: 0 });
   } catch (_) {
-    // Seite ohne Content-Script (z. B. about:, addons.mozilla.org) → ganzer Bereich
-    sel = { full: true };
+    // Seite ohne Content-Script: nie ungefragt den ganzen Bereich senden.
+    await toast(tab.id, {
+      kind: "error",
+      text:
+        "Auf dieser Seite lässt sich kein Bereich auswählen. Es wurde nichts gesendet. " +
+        "Ganzer Bereich: Rechtsklick → „Ganzen sichtbaren Bereich an Claude“.",
+    });
+    return;
   }
   if (!sel || sel.cancelled) return;
   await captureAndAsk(tab, sel.full ? null : sel);
@@ -606,18 +635,27 @@ async function fillForms(tab) {
   const payload = {
     form: scan.formTitle || "",
     description: scan.formDescription || undefined,
-    questions: questions.map(({ images, ...q }) => q),
+    questions: questions.map(({ images, imagesOmitted, ...q }) => q),
   };
   const content = [{ type: "text", text: JSON.stringify(payload, null, 1) }];
   let imageCount = 0;
+  const missingImages = new Set(questions.filter((q) => q.imagesOmitted).map((q) => q.id));
   for (const q of questions) {
     for (const url of q.images || []) {
-      if (imageCount >= 20) break;
-      const block = await fetchImageBlock(url);
-      if (!block) continue;
+      const block = imageCount < 20 ? await fetchImageBlock(url) : null;
+      if (!block) {
+        missingImages.add(q.id);
+        continue;
+      }
       content.push({ type: "text", text: `Bild zu Frage ${q.id}:` }, block);
       imageCount++;
     }
+  }
+  if (missingImages.size) {
+    content.push({
+      type: "text",
+      text: `Bei diesen Fragen fehlt mindestens ein Bild: ${[...missingImages].join(", ")}. Erfinde keinen Bildinhalt.`,
+    });
   }
 
   try {
@@ -629,6 +667,10 @@ async function fillForms(tab) {
     if (!Array.isArray(answers)) throw new Error("Antwort von Claude konnte nicht gelesen werden.");
     for (const a of answers) {
       if (a.personal) Object.assign(a, { choices: [], rows: [], text: "" });
+      if (missingImages.has(a.id)) {
+        a.confidence = "low"; // wird auf der Seite als unsicher markiert
+        a.note = `Bild konnte nicht mitgeschickt werden. ${a.note || ""}`.trim();
+      }
     }
 
     // Antwortet die Seite nicht mehr, wurde sie inzwischen verlassen oder neu geladen.
@@ -679,7 +721,7 @@ async function fillForms(tab) {
       title: scan.formTitle || "",
       description: scan.formDescription || "",
       url: tab.url || "",
-      questions: questions.map(({ images, ...q }) => ({
+      questions: questions.map(({ images, imagesOmitted, ...q }) => ({
         ...q,
         answer: byId.get(q.id) || null,
         current: result.current[q.id] || null,
@@ -700,6 +742,7 @@ async function fillForms(tab) {
       kept.size && `✓ ${kept.size} schon richtig beantwortet`,
       unsure && `⚠ ${unsure} unsicher (gestrichelt markiert)`,
       notFilled && `✎ ${notFilled} bitte selbst beantworten`,
+      missingImages.size && `⚠ Bild fehlte bei Frage ${[...missingImages].join(", ")} – Antwort gut prüfen`,
     ].filter(Boolean);
     const wrongItems = items
       .map((it, i) => ({ ...it, n: i + 1 }))
@@ -726,10 +769,11 @@ async function fillForms(tab) {
           unsure && `${unsure} unsicher`,
           wrongItems.length && `${wrongItems.length} falsch`,
           notFilled && `${notFilled} offen`,
+          missingImages.size && `${missingImages.size} ohne Bild`,
         ]
           .filter(Boolean)
           .join(" · "),
-        confidence: wrongItems.length || notFilled ? "low" : unsure ? "medium" : "high",
+        confidence: wrongItems.length || notFilled || missingImages.size ? "low" : unsure ? "medium" : "high",
       },
     });
   } catch (err) {
@@ -832,10 +876,10 @@ browser.runtime.onMessage.addListener((msg) => {
     });
   }
   if (msg.type === "deleteEntry") {
-    return updateHistory((h) => h.filter((e) => e.id !== msg.id));
+    return updateHistory((h) => h.filter((e) => e.id !== msg.id)).then(() => forgetActiveAnswer(msg.id));
   }
   if (msg.type === "clearHistory") {
-    return updateHistory(() => []);
+    return updateHistory(() => []).then(() => forgetActiveAnswer());
   }
   if (msg.type === "getDefaults") {
     return Promise.resolve(DEFAULTS);

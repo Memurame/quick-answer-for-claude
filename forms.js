@@ -159,11 +159,13 @@
   /** Analysiert einen Fragecontainer. Gibt null zurück, wenn nichts ausfüllbar ist. */
   async function analyze(item, id) {
     const base = { id, item, title: titleOf(item), images: [] };
-    base.images = [...item.querySelectorAll("img")]
-      .filter((img) => isVisible(img) && img.naturalWidth >= 40 && img.naturalHeight >= 40)
+    // Noch nicht geladene Bilder (lazy) zählen mit; nur kleine Symbole werden ignoriert.
+    const srcs = [...item.querySelectorAll("img")]
+      .filter((img) => isVisible(img) && (!img.complete || (img.naturalWidth >= 40 && img.naturalHeight >= 40)))
       .map((img) => img.currentSrc || img.src)
-      .filter((src) => /^(https?:|data:image\/)/.test(src))
-      .slice(0, 4);
+      .filter(Boolean);
+    base.images = srcs.filter((src) => /^(https?:|data:image\/)/.test(src)).slice(0, 4);
+    base.imagesOmitted = base.images.length < srcs.length;
 
     // Eingaben innerhalb einer Option (z. B. „Andere: ____“) zählen nicht als Textfrage.
     // Wrapper mit role=radio/checkbox, die selbst ein echtes <input> enthalten, nicht doppelt zählen.
@@ -276,6 +278,7 @@
           if (q.inputType && q.inputType !== "text") out.inputType = q.inputType;
         }
         if (q.images.length) out.images = q.images;
+        if (q.imagesOmitted) out.imagesOmitted = true;
         return out;
       }),
     };

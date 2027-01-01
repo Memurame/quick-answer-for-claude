@@ -28,6 +28,7 @@
     "unlimitedStorage",
     "clipboardWrite",
     "downloads",
+    "notifications",
     "https://api.anthropic.com/*"
   ],
   "background": {
