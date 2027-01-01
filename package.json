@@ -1,0 +1,22 @@
+{
+  "name": "quick-answer-for-claude",
+  "private": true,
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "lint": "npx --yes web-ext lint"
+  },
+  "devDependencies": {
+    "jsdom": "^31.3.0"
+  },
+  "webExt": {
+    "ignoreFiles": [
+      "tests",
+      "tests/**",
+      "package.json",
+      "package-lock.json",
+      "docs",
+      "docs/**",
+      "README.md"
+    ]
+  }
+}

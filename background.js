@@ -407,7 +407,8 @@ const FORMS_GUIDE = `Du bekommst die Fragen einer Formularseite (z. B. Microsoft
 - type "single" oder "dropdown": choices = genau ein Index (0-basiert) aus options.
 - type "multi": choices = die Indizes aller zutreffenden Optionen.
 - type "matrix": rows = für jede Zeile (Reihenfolge wie in rows) der Index der gewählten Spalte aus columns.
-- type "text": text = die Antwort zum direkten Eintragen. Format-Hinweise (placeholder, inputType) beachten; bei Zahlen nur die Zahl, Einheit nur, wenn verlangt. Bei mehrzeiligen Feldern darf die Antwort ausführlicher sein, sonst kurz.
+- type "text": text = die Antwort zum direkten Eintragen. Format-Hinweise (placeholder, inputType) beachten; bei Zahlen nur die Zahl (Dezimalpunkt bei inputType number), bei inputType date das Format JJJJ-MM-TT, Einheit nur, wenn verlangt. Bei mehrzeiligen Feldern darf die Antwort ausführlicher sein, sonst kurz.
+- personal: true, wenn nach persönlichen Angaben der ausfüllenden Person gefragt wird, die nur sie selbst kennt (z. B. Name, E-Mail, Adresse, Geburtsdatum, Klasse, Personalnummer). Dann choices, rows und text leer lassen und nichts erfinden. Sonst false.
 Nicht benötigte Felder leer lassen ([] bzw. ""). "context" enthält den gesamten Text der Frage (inkl. Untertitel und Optionen).
 note: höchstens ein kurzer Satz Begründung bzw. Rechenweg, sonst "". confidence: wie sicher du dir bist.
 Bilder zu einer Frage folgen nach dem JSON, jeweils mit der Frage-id angekündigt.`;
@@ -422,12 +423,13 @@ const FORMS_SCHEMA = {
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["id", "choices", "rows", "text", "note", "confidence"],
+        required: ["id", "choices", "rows", "text", "personal", "note", "confidence"],
         properties: {
           id: { type: "integer" },
           choices: { type: "array", items: { type: "integer" } },
           rows: { type: "array", items: { type: "integer" } },
           text: { type: "string" },
+          personal: { type: "boolean" },
           note: { type: "string" },
           confidence: { type: "string", enum: ["high", "medium", "low"] },
         },
@@ -625,20 +627,26 @@ async function fillForms(tab) {
     });
     const answers = structured?.answers;
     if (!Array.isArray(answers)) throw new Error("Antwort von Claude konnte nicht gelesen werden.");
+    for (const a of answers) {
+      if (a.personal) Object.assign(a, { choices: [], rows: [], text: "" });
+    }
 
-    let result = { filled: [], failed: [], kept: [], wrong: [], current: {} };
+    // Antwortet die Seite nicht mehr, wurde sie inzwischen verlassen oder neu geladen.
+    let result = { filled: [], failed: [], kept: [], wrong: [], skipped: [], current: {}, stale: true };
     try {
-      result = { ...result, ...(await browser.tabs.sendMessage(tab.id, { type: "formsFill", scanId, answers })) };
+      const res = await browser.tabs.sendMessage(tab.id, { type: "formsFill", scanId, answers });
+      if (res) result = { ...result, stale: false, ...res };
     } catch (_) {}
     const filled = new Set(result.filled);
     const kept = new Set(result.kept);
     const wrong = new Set(result.wrong);
+    const skipped = new Set(result.skipped);
 
     const byId = new Map(answers.map((a) => [a.id, a]));
     const items = questions.map((q) => {
       const a = byId.get(q.id);
-      const status = wrong.has(q.id) ? "wrong" : kept.has(q.id) ? "kept" : filled.has(q.id) ? "filled" : "miss";
-      let value = summarizeFormsAnswer(q, a) || "– keine Antwort";
+      const status = wrong.has(q.id) ? "wrong" : kept.has(q.id) ? "kept" : filled.has(q.id) ? "filled" : skipped.has(q.id) && result.current[q.id] ? "skipped" : "miss";
+      let value = a?.personal ? "– persönliche Angabe" : summarizeFormsAnswer(q, a) || "– keine Antwort";
       if (status === "wrong") value = describeWrong(q, result.current[q.id], a);
       else if (status === "kept") value = "✓ " + value;
       return {
@@ -657,6 +665,7 @@ async function fillForms(tab) {
     const notFilled = items.filter((it) => it.status === "miss").length;
     const unsure = items.filter((it) => it.status === "filled" && it.confidence !== "high").length;
     const summary =
+      (result.stale ? "Seite hat sich geändert, nichts eingetragen · " : "") +
       `${filled.size} von ${items.length} Fragen ausgefüllt` +
       (kept.size ? ` · ${kept.size} schon richtig beantwortet` : "") +
       (wrong.size ? ` · ${wrong.size} bestehende Antwort${wrong.size === 1 ? "" : "en"} vermutlich falsch (rot markiert, korrekt = grün)` : "") +
@@ -686,6 +695,7 @@ async function fillForms(tab) {
     );
     // Popup nur mit Status; die vollständige Liste steht im Verlauf der Sidebar.
     const statusLines = [
+      result.stale && "⚠ Die Formularseite hat sich geändert – es wurde nichts eingetragen. Die Antworten stehen im Verlauf.",
       `✓ ${filled.size} von ${items.length} Fragen ausgefüllt`,
       kept.size && `✓ ${kept.size} schon richtig beantwortet`,
       unsure && `⚠ ${unsure} unsicher (gestrichelt markiert)`,
@@ -706,9 +716,12 @@ async function fillForms(tab) {
       text: statusLines.join("\n"),
       copy: false,
       download: id,
-      head: "Formular ausgefüllt · bitte prüfen, dann selbst auf „Weiter“ klicken",
+      head: result.stale
+        ? "Formular nicht ausgefüllt"
+        : "Formular ausgefüllt · bitte prüfen, dann selbst auf „Weiter“ klicken",
       compact: {
         text: [
+          result.stale && "Seite geändert",
           `${filled.size}/${items.length} ausgefüllt`,
           unsure && `${unsure} unsicher`,
           wrongItems.length && `${wrongItems.length} falsch`,

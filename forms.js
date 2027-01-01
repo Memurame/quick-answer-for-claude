@@ -290,7 +290,25 @@
     if (isChecked(el) !== want) el.closest("label")?.click();
   }
 
+  /** „1'234,50“ → „1234.50“ (Zahlenfelder verwerfen alles andere). */
+  function toNumberValue(text) {
+    let t = text.trim().replace(/['’\s]/g, "");
+    if (t.includes(",") && t.includes(".")) {
+      // Das letzte Zeichen von beiden ist das Dezimaltrennzeichen.
+      t = t.lastIndexOf(",") > t.lastIndexOf(".") ? t.replace(/\./g, "").replace(",", ".") : t.replace(/,/g, "");
+    }
+    return t.replace(",", ".");
+  }
+
+  /** „24.12.2026“ → „2026-12-24“ (Datumsfelder verwerfen alles andere). */
+  function toDateValue(text) {
+    const m = /^(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})$/.exec(text.trim());
+    return m ? `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}` : text.trim();
+  }
+
   function setText(el, text) {
+    if (el.type === "number") text = toNumberValue(text);
+    else if (el.type === "date") text = toDateValue(text);
     el.focus();
     try {
       el.select();
@@ -423,7 +441,14 @@
         return i < 0 ? null : { choices: [i] };
       }
       const shown = clean(q.trigger.innerText || q.trigger.textContent);
-      const i = q.options.findIndex((o) => o && (shown === o || shown.startsWith(o)));
+      let i = q.options.indexOf(shown);
+      if (i < 0) {
+        // Längster passender Anfang, nur an einer Wortgrenze („1“ passt nicht auf „10“).
+        q.options.forEach((o, j) => {
+          if (!o || !shown.startsWith(o) || /^[\p{L}\p{N}]/u.test(shown.slice(o.length))) return;
+          if (i < 0 || o.length > q.options[i].length) i = j;
+        });
+      }
       return i < 0 ? null : { choices: [i] };
     }
     if (q.kind === "text") {
@@ -443,9 +468,10 @@
 
   /**
    * Vergleicht eine bestehende Antwort mit Claudes Antwort und markiert Abweichungen.
-   * Nichts wird verändert. Rückgabe: "kept" (stimmt) oder "wrong".
+   * Nichts wird verändert. Rückgabe: "kept" (stimmt), "wrong" oder "skipped" (keine Antwort zum Vergleichen).
    */
   function checkExisting(q, cur, a) {
+    if (q.kind === "text" ? !a.text : !a.choices?.length) return "skipped";
     if (q.kind === "single" || q.kind === "multi") {
       const want = new Set(a.choices || []);
       const have = new Set(cur.choices);
@@ -460,14 +486,14 @@
     }
     if (q.kind === "dropdown") {
       const want = a.choices?.[0];
-      if (want == null || want === cur.choices[0]) return "kept";
+      if (want === cur.choices[0]) return "kept";
       styleMark(q.item, MARK_CSS.wrongItem);
       styleMark(q.selectEl || q.trigger, MARK_CSS.wrongPick);
       addHint(q.item, "✓ Korrekt:", q.options[want] ?? `#${want + 1}`, "#2e9e5b");
       return "wrong";
     }
     if (q.kind === "text") {
-      if (!a.text || normText(a.text) === normText(cur.text)) return "kept";
+      if (normText(a.text) === normText(cur.text)) return "kept";
       // Freitext lässt sich nicht sinnvoll als „falsch“ bewerten → nur Vorschlag zeigen.
       if (q.multiline) {
         addHint(q.item, "💡 Vorschlag von Claude:", a.text, "#2c6bb0");
@@ -483,24 +509,42 @@
 
   /* ---------------- Ausfüllen ---------------- */
 
+  /** Steht die gescannte Frage noch auf der Seite? (Forms kann Elemente für die nächste Seite wiederverwenden.) */
+  function isStale(q) {
+    return !isVisible(q.item) || titleOf(q.item) !== q.title;
+  }
+
+  /** Wartet kurz, bis alle Optionen den gewünschten Zustand haben. Neu gerenderte Elemente gelten als ok. */
+  async function settled(pairs) {
+    return !!(await waitFor(() => pairs.every(([el, want]) => !el.isConnected || isChecked(el) === want), 500));
+  }
+
   async function fill(answers) {
     clearMarks();
     const byId = new Map(answers.map((a) => [a.id, a]));
     // filled = neu ausgefüllt · kept = war schon richtig beantwortet · wrong = bestehende Antwort weicht ab
-    const result = { filled: [], failed: [], kept: [], wrong: [], current: {} };
+    // skipped = nicht beurteilt (persönliche Angabe oder keine Antwort zum Vergleichen)
+    const result = { filled: [], failed: [], kept: [], wrong: [], skipped: [], current: {} };
+    if (lastScan.questions.every(isStale)) {
+      return { ...result, failed: lastScan.questions.map((q) => q.id), stale: true };
+    }
     for (const q of lastScan.questions) {
       const a = byId.get(q.id);
-      if (!a) {
+      if (!a || isStale(q)) {
         result.failed.push(q.id);
         continue;
       }
       try {
         const cur = currentAnswer(q);
         if (cur) result.current[q.id] = cur;
+        if (a.personal) {
+          result.skipped.push(q.id);
+          continue;
+        }
 
         // Matrix: leere Zeilen ausfüllen, beantwortete Zeilen nur prüfen.
         if (q.kind === "matrix") {
-          let filledAny = false;
+          const set = [];
           let wrongAny = false;
           (a.rows || []).forEach((col, r) => {
             const group = q.groups[r];
@@ -509,7 +553,7 @@
             const have = cur ? cur.rows[r] : -1;
             if (have < 0) {
               setChecked(el, true);
-              filledAny = true;
+              set.push([el, true]);
             } else if (have !== col) {
               wrongAny = true;
               styleMark(boxOf(el, true), MARK_CSS.correct);
@@ -517,10 +561,13 @@
             }
           });
           await sleep(40);
+          const setOk = await settled(set);
           if (wrongAny) {
             styleMark(q.item, MARK_CSS.wrongItem);
             result.wrong.push(q.id);
-          } else if (filledAny) {
+          } else if (set.length && !setOk) {
+            result.failed.push(q.id);
+          } else if (set.length) {
             result.filled.push(q.id);
             markConfidence(q.item, a.confidence);
           } else if (cur) result.kept.push(q.id);
@@ -538,18 +585,20 @@
           const el = q.optionEls[a.choices?.[0]];
           if (el) {
             setChecked(el, true);
-            ok = true;
+            ok = await settled([[el, true]]);
           }
         } else if (q.kind === "multi") {
           const want = new Set(a.choices || []);
           q.optionEls.forEach((el, i) => setChecked(el, want.has(i)));
-          ok = want.size > 0;
+          ok = want.size > 0 && (await settled(q.optionEls.map((el, i) => [el, want.has(i)])));
         } else if (q.kind === "dropdown") {
           ok = a.choices?.length ? await pickDropdown(q, a.choices[0]) : false;
         } else if (q.kind === "text") {
           if (a.text) {
             setText(q.textEl, a.text);
-            ok = true;
+            // Zahlen- und Datumsfelder verwerfen ungültige Werte stillschweigend.
+            await sleep(40);
+            ok = !q.textEl.isConnected || q.textEl.value.trim() !== "";
           }
         }
         // Forms rendert nach Änderungen neu – kurz Luft lassen
