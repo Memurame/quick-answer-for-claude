@@ -2,6 +2,8 @@
 "use strict";
 
 const API_URL = "https://api.anthropic.com/v1/messages";
+// Knapp unter dem Firefox-eigenen Limit von 5 Minuten.
+const API_TIMEOUT_MS = 280_000;
 
 const DEFAULT_SYSTEM_PROMPT =
   "Du beantwortest Fragen kurz, präzise und korrekt. " +
@@ -13,7 +15,7 @@ const DEFAULT_SYSTEM_PROMPT =
 
 const DEFAULTS = {
   apiKey: "",
-  model: "claude-opus-5-5",
+  model: "claude-opus-5-6",
   effort: "low",
   systemPrompt: DEFAULT_SYSTEM_PROMPT,
   toastStyle: "compact", // "compact" | "full" | "off"
@@ -54,7 +56,12 @@ const ANSWER_SCHEMA = {
 };
 
 // Modelle, die serverseitige Fallbacks bei Refusals unterstützen (Haiku nicht).
-const FALLBACK_MODELS = new Set(["claude-opus-5-5", "claude-sonnet-5-5"]);
+const FALLBACK_MODELS = new Set([
+  "claude-opus-5-6",
+  "claude-sonnet-5-6",
+  "claude-opus-5-5",
+  "claude-sonnet-5-5",
+]);
 
 async function getSettings() {
   const stored = await browser.storage.local.get(Object.keys(DEFAULTS));
@@ -94,6 +101,18 @@ function newId() {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 }
 
+// Beim Start läuft keine Anfrage mehr: hängengebliebene Einträge abschliessen.
+(async () => {
+  const { history = [] } = await browser.storage.local.get("history");
+  const stuck = new Set(history.filter((e) => e.status === "pending").map((e) => e.id));
+  if (!stuck.size) return;
+  await updateHistory((h) =>
+    h.map((e) =>
+      stuck.has(e.id) ? { ...e, status: "error", answer: "Abgebrochen – Firefox oder das Add-on wurde beendet." } : e
+    )
+  );
+})();
+
 /* ---------------- Claude API ---------------- */
 
 /**
@@ -128,13 +147,16 @@ async function callClaude(settings, content, { structured = false, format = null
     body.fallbacks = "default";
   }
 
+  const signal = AbortSignal.timeout(API_TIMEOUT_MS);
   let res;
+  let data;
   try {
-    res = await fetch(API_URL, { method: "POST", headers, body: JSON.stringify(body) });
+    res = await fetch(API_URL, { method: "POST", headers, body: JSON.stringify(body), signal });
+    data = await res.json().catch(() => null);
   } catch (e) {
-    throw new Error("Netzwerkfehler: " + e.message);
+    if (!signal.aborted) throw new Error("Netzwerkfehler: " + e.message);
   }
-  const data = await res.json().catch(() => null);
+  if (signal.aborted && !data) throw new Error("Zeitüberschreitung – Claude hat nicht rechtzeitig geantwortet.");
 
   if (!res.ok) {
     const msg = data?.error?.message || res.statusText;
@@ -143,6 +165,7 @@ async function callClaude(settings, content, { structured = false, format = null
     if (res.status === 529 || res.status >= 500) throw new Error(`API überlastet (${res.status}): ${msg}`);
     throw new Error(`API-Fehler ${res.status}: ${msg}`);
   }
+  if (!data) throw new Error("Antwort von Claude konnte nicht gelesen werden.");
   if (data.stop_reason === "refusal") {
     const cat = data.stop_details?.category ? ` (${data.stop_details.category})` : "";
     throw new Error("Claude hat die Anfrage abgelehnt" + cat + ".");
@@ -594,7 +617,23 @@ function describeWrong(q, cur, a) {
   return `✗ ${summarizeFormsAnswer(q, cur) || "–"}\n✓ ${summarizeFormsAnswer(q, a) || "–"}`;
 }
 
+// Tabs mit laufender Forms-Anfrage, damit ein zweiter Tastendruck nicht doppelt kostet.
+const formsRunning = new Set();
+
 async function fillForms(tab) {
+  if (formsRunning.has(tab.id)) {
+    await toast(tab.id, { kind: "info", text: "Für diesen Tab läuft schon eine Formular-Anfrage – bitte warten." });
+    return;
+  }
+  formsRunning.add(tab.id);
+  try {
+    await runFillForms(tab);
+  } finally {
+    formsRunning.delete(tab.id);
+  }
+}
+
+async function runFillForms(tab) {
   const settings = await getSettings();
   if (!settings.apiKey) {
     await toast(tab.id, { kind: "error", text: "Kein API-Key gesetzt – Einstellungen werden geöffnet." });

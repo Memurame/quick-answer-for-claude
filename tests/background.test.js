@@ -143,3 +143,35 @@ test("Forms: persönliche Angaben werden geleert", async () => {
   assert.equal(sent[0].text, "");
   assert.match(b.store.history[0].answer, /persönliche Angabe/);
 });
+
+test("Hängengebliebene Einträge werden beim Start abgeschlossen", async () => {
+  const b = await background({ store: { history: [{ id: "a", status: "pending" }, { id: "b", status: "done", answer: "x" }] } });
+  assert.deepEqual(b.store.history.map((e) => e.status), ["error", "done"]);
+});
+
+test("Zeitüberschreitung wird als Fehler gemeldet", async () => {
+  const real = AbortSignal.timeout;
+  AbortSignal.timeout = () => real.call(AbortSignal, 10);
+  try {
+    const b = await background({
+      reply: (_body, init) => new Promise((_, rej) => init.signal.addEventListener("abort", () => rej(init.signal.reason))),
+    });
+    const keepAlive = setTimeout(() => {}, 1000);
+    await b.command("ask-selection");
+    clearTimeout(keepAlive);
+    assert.match(b.store.history[0].answer, /Zeitüberschreitung/);
+  } finally {
+    AbortSignal.timeout = real;
+  }
+});
+
+test("Forms: doppeltes Auslösen sendet nur eine Anfrage, danach geht es wieder", async () => {
+  const b = await background({
+    onTab: async (m) => (m.type === "formsScan" ? scanOf() : m.type === "formsFill" ? { filled: [1] } : undefined),
+    reply: async () => (await tick(), msg({ answers: [answer(1, { text: "A" })] })),
+  });
+  await Promise.all([b.command("fill-forms"), b.command("fill-forms")]);
+  assert.equal(b.requests.length, 1);
+  await b.command("fill-forms");
+  assert.equal(b.requests.length, 2);
+});

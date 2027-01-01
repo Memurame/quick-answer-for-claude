@@ -21,15 +21,12 @@
   },
   "permissions": [
     "<all_urls>",
-    "tabs",
-    "activeTab",
     "menus",
     "storage",
     "unlimitedStorage",
     "clipboardWrite",
     "downloads",
-    "notifications",
-    "https://api.anthropic.com/*"
+    "notifications"
   ],
   "background": {
     "scripts": ["background.js"],

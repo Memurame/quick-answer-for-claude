@@ -33,7 +33,7 @@ Firefox-Erweiterung, die markierten Text oder einen Bildschirmausschnitt an Clau
   | Microsoft Forms | z. B. „12/14 ausgefüllt · 2 unsicher“ | 8 s |
 
   Fährt man mit der Maus darüber, klappt das Popup zur ausführlichen Ansicht mit allen Optionen und der Begründung auf und bleibt stehen. Fehler werden immer ausführlich angezeigt. In den Einstellungen lässt sich das Popup auf „Ausführlich“ (immer alles) oder „Aus“ stellen. Die vollständige Antwort steht immer in der Sidebar.
-- **Microsoft-Forms-Modus:** liest alle Fragen der aktuellen Formularseite aus (Single-/Multiple-Choice, Bewertung, Likert-Matrix, Dropdown, Text, Zahl, Datum, inkl. Bilder), lässt sie in einem Durchgang von Claude beantworten und füllt die Antworten direkt ein. Unsichere Antworten werden auf der Seite gestrichelt markiert (gelb = eher sicher, rot = unsicher). Bereits ausgefüllte Felder werden nie überschrieben: Weicht deine Antwort von der von Claude ab, wird die Frage rot umrandet, deine Auswahl rot und die korrekte Antwort grün hinterlegt (bei Text und Dropdown als grüner Hinweis unter der Frage). Auf „Weiter“ bzw. „Absenden“ klickst du selbst; danach auf der nächsten Seite einfach wieder das Kürzel drücken. Jede Seite landet als kompakte Liste (Frage → Antwort) im Verlauf. Über „Herunterladen“ (im Popup oder beim Eintrag in der Sidebar) lassen sich alle Fragen mit sämtlichen Antwortmöglichkeiten und der korrekten Lösung als Markdown-Datei speichern. Rangfolge- und Datei-Upload-Fragen werden übersprungen.
+- **Microsoft-Forms-Modus:** liest alle Fragen der aktuellen Formularseite aus (Single-/Multiple-Choice, Bewertung, Likert-Matrix, Dropdown, Text, Zahl, Datum, inkl. Bilder), lässt sie in einem Durchgang von Claude beantworten und füllt die Antworten direkt ein. Unsichere Antworten werden auf der Seite gestrichelt markiert (gelb = eher sicher, rot = unsicher). Bereits ausgefüllte Felder werden nie überschrieben: Weicht deine Antwort von der von Claude ab, wird die Frage rot umrandet, deine Auswahl rot und die korrekte Antwort grün hinterlegt (bei Text und Dropdown als grüner Hinweis unter der Frage). Auf „Weiter“ bzw. „Absenden“ klickst du selbst; danach auf der nächsten Seite einfach wieder das Kürzel drücken. Jede Seite landet als kompakte Liste (Frage → Antwort) im Verlauf. Über „Herunterladen“ (im Popup oder beim Eintrag in der Sidebar) lassen sich alle Fragen mit sämtlichen Antwortmöglichkeiten und der korrekten Lösung als Markdown-Datei speichern. Rangfolge- und Datei-Upload-Fragen werden übersprungen. Persönliche Angaben (Name, E-Mail, Klasse …) füllt Claude nicht aus. Fehlt Claude ein Bild zu einer Frage, wird sie als unsicher markiert.
 - **Eigene Tastenkürzel:** direkt in den Einstellungen festlegen.
 
 ## Installation
@@ -63,7 +63,7 @@ Normale Firefox-Versionen installieren nur signierte Erweiterungen. Es gibt zwei
 - **Ohne Signatur:** Nur mit Firefox Developer Edition, Nightly oder ESR möglich, wenn dort in `about:config` `xpinstall.signatures.required` auf `false` steht. Dann packen und installieren:
 
   ```bash
-  zip -r ../quick-answer-for-claude.xpi . -x 'docs/*' 'README.md' '.git/*' 'web-ext-artifacts/*'
+  zip -r ../quick-answer-for-claude.xpi . -x 'docs/*' 'README.md' '.git/*' 'web-ext-artifacts/*' 'node_modules/*' 'tests/*' 'package*.json'
   ```
 
 ## Einrichtung
@@ -74,7 +74,7 @@ Normale Firefox-Versionen installieren nur signierte Erweiterungen. Es gibt zwei
 
 | Einstellung | Standard | Hinweis |
 |---|---|---|
-| Modell | Claude Opus 5.5 | Sonnet 5.5 ist schneller und günstiger, Haiku 5.5 am schnellsten. |
+| Modell | Claude Opus 5.6 | Sonnet 5.6 ist schneller und günstiger, Haiku 5.5 am schnellsten. Opus 5.5 und Sonnet 5.5 bleiben wählbar. |
 | Denktiefe (`effort`) | `low` | `medium` oder `high` für knifflige Rechen- und Logikaufgaben, dauert aber länger. |
 | System-Prompt | kurz und präzise antworten | Die Anweisungen für das Antwortformat werden automatisch angehängt. |
 | Popup auf der Seite | Kompakt | Kompakt, Ausführlich oder Aus. Fehler werden immer angezeigt. |
@@ -102,6 +102,8 @@ Alle Aktionen gibt es auch im Rechtsklick-Menü.
 
 - API-Key, Einstellungen und Verlauf liegen nur lokal im Firefox-Profil (`browser.storage.local`) und werden nicht synchronisiert.
 - Gesendet wird nur, was du aktiv auslöst: der markierte Text, der gewählte Ausschnitt oder im Forms-Modus die Fragen und Antwortmöglichkeiten der aktuellen Formularseite (inkl. Bilder darin). Ziel ist ausschliesslich `api.anthropic.com`.
+- Seiten ohne Bereichsauswahl (z. B. addons.mozilla.org): `Ctrl+Alt+S` sendet dort nichts und zeigt eine Systemmeldung. Den ganzen sichtbaren Bereich schickst du nur über den eigenen Eintrag im Rechtsklick-Menü.
+- „Leeren“ löscht den Verlauf und die aktuelle Antwort für das Einfüge-Kürzel.
 - Im Verlauf werden Screenshots nur als kleine Vorschaubilder gespeichert.
 
 ## Projektstruktur
@@ -116,11 +118,12 @@ sidebar/             Verlauf-Sidebar
 options/             Einstellungsseite inkl. Kürzel-Editor
 icons/               Symbole (icon.svg = Vorlage, PNGs in 16–128 px)
 docs/                Bilder für dieses README
+tests/               Automatische Tests (Node, jsdom)
 ```
 
 ## Technische Details
 
-- **Kein Build-Schritt, keine Abhängigkeiten.** Reines JavaScript mit der WebExtension-API. Manifest V2, das Firefox weiterhin unterstützt. Weil es keinen Bundler gibt, wird die API direkt per `fetch` angesprochen statt über das Anthropic SDK.
+- **Kein Build-Schritt, keine Abhängigkeiten.** (`package.json` ist nur für die Tests da.) Reines JavaScript mit der WebExtension-API. Manifest V2, das Firefox weiterhin unterstützt. Weil es keinen Bundler gibt, wird die API direkt per `fetch` angesprochen statt über das Anthropic SDK.
 - **API:** `POST https://api.anthropic.com/v1/messages` mit dem Header `anthropic-dangerous-direct-browser-access: true`, der für Anfragen aus dem Browser nötig ist.
 - **Strukturierte Antworten:** Über `output_config.format` (JSON-Schema) liefert Claude immer die Felder `kind`, `items`, `answer`, `note` und `confidence`. `answer` ist der Text, der eingefügt wird.
 - **Fallback:** Bei Opus und Sonnet ist der serverseitige Fallback (`fallbacks: "default"`) aktiv. Lehnt ein Sicherheitsfilter eine harmlose Anfrage fälschlich ab, wiederholt die API sie automatisch auf einem anderen Modell.
@@ -129,7 +132,9 @@ docs/                Bilder für dieses README
 Prüfen:
 
 ```bash
-nix shell nixpkgs#nodejs -c npx web-ext lint
+npm install        # einmalig, nur für die Tests
+npm test
+npm run lint
 ```
 
 ## Hinweis
